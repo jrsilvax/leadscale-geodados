@@ -7,8 +7,17 @@ Uso:
   python tools/perfil_ponto.py SP --ponto "Rua Virgem, 420" -23.22576 -45.88638 \
                                   --ponto "Rua Crater, 380" -23.22792 -45.89122 \
                                   --ref "Gless Jacareí" -23.26457 -45.94326 --ref "Gless Aquarius" -23.22071 -45.90641
-Saída: JSON com os indicadores de cada ponto, a nota do ponto (0 a 10) e, se houver --ref,
-cada indicador comparado com a primeira referência (= 100).
+Opções:
+  --via "<nome do ponto>=<nota>"     corrige o tipo de via depois de conferir à mão (10, 7, 5 ou 3)
+  --paradas "<nome do ponto>=<n>"    paradas de ônibus a até 400 m contadas no Google Maps, quando o OSM
+                                     não as tem (comum fora das capitais)
+  --google comercio.json             comércio levantado no Google Maps (tools/comercio_google.py)
+Saída: JSON com os indicadores de cada ponto (tabela descritiva), o tipo de via sugerido e uma nota
+EXPERIMENTAL de 0 a 10; se houver --ref, cada indicador comparado com a primeira referência (= 100).
+
+A nota do ponto ainda não foi validada com resultados reais (dez/2026): em estudos, mostrar o ponto
+como tabela descritiva, sem nota. Esquina: o script só informa o cruzamento mais próximo do
+endereço; se a LOJA está na esquina depende da posição dela no imóvel (planta ou visita).
 
 Fonte: OpenStreetMap (© colaboradores do OpenStreetMap, licença ODbL). A cobertura de lojas no
 OSM é incompleta em parte do Brasil: completar a contagem de comércio com o Google Maps.
@@ -18,11 +27,14 @@ import pandas as pd
 
 ARGS = sys.argv[1:]
 UF = ARGS[0].upper()
-pontos, refs = [], []
+pontos, refs, VIA_MANUAL, PARADAS = [], [], {}, {}
 i = 1
 while i < len(ARGS):
     if ARGS[i] in ("--ponto", "--ref"):
         (pontos if ARGS[i] == "--ponto" else refs).append((ARGS[i + 1], float(ARGS[i + 2]), float(ARGS[i + 3]))); i += 4
+    elif ARGS[i] in ("--via", "--paradas"):
+        k, v = ARGS[i + 1].rsplit("=", 1)
+        (VIA_MANUAL if ARGS[i] == "--via" else PARADAS)[k] = float(v) if ARGS[i] == "--via" else int(v); i += 2
     else:
         i += 1
 TILE = 0.2
@@ -86,6 +98,11 @@ def perfil(nome, lat0, lon0):
         cc = C[C.d <= raio]
         return int(sum(1 for p in cc.itertuples() if min(dseg(p.x, p.y, s) for s in ss) <= faixa))
     T = P[P.grupo == "transporte"]
+    def paradas_na_rua(nome_via, raio=400, faixa=25):  # parada colada na própria rua = linha de ônibus passa ali
+        if not nome_via: return 0
+        ss = [s for d, s in ds if s[1] == nome_via and d <= raio + 50]
+        tt = T[T.d <= raio]
+        return int(sum(1 for p in tt.itertuples() if ss and min(dseg(p.x, p.y, s) for s in ss) <= faixa))
     def polo(tipos, maxd=3000):
         q = P[(P.grupo == "polo") & (P.tipo.isin(tipos)) & (P.d <= maxd)].sort_values("d")
         return None if q.empty else {"nome": q.iloc[0]["nome"] or q.iloc[0].tipo, "dist_m": round(q.iloc[0].d)}
@@ -95,12 +112,15 @@ def perfil(nome, lat0, lon0):
                                                   "classe_cod": int(frente[1][0]), "dist_m": round(frente[0])},
         "avenida_principal_mais_proxima": arterial,
         "via_coletora_ou_maior_mais_proxima": coletora,
-        "esquina": None if esq is None else {"vias": esq["nome"].split("|"), "maior_classe": NOME_CLASSE[int(esq.tipo)], "dist_m": round(esq.d)},
+        "cruzamento_ate_30m": None if esq is None else {"vias": esq["nome"].split("|"), "maior_classe": NOME_CLASSE[int(esq.tipo)], "dist_m": round(esq.d),
+                                                        "aviso": "distância do endereço, não da loja; esquina só pela posição da loja no imóvel"},
         "comercio": {f"ate_{r}m": int((C.d <= r).sum()) for r in (100, 200, 400)},
         "comercio_200m_por_grupo": C[C.d <= 200].grupo.value_counts().to_dict(),
         "comercio_na_rua_do_ponto_300m": ao_longo(frente[1][1] if frente and frente[0] <= 40 else ""),
         "comercio_na_avenida_mais_proxima_300m": ao_longo(arterial["nome"] if arterial and arterial["dist_m"] <= 400 else ""),
-        "transporte": {"paradas_ate_200m": int((T.d <= 200).sum()), "paradas_ate_400m": int((T.d <= 400).sum()),
+        "transporte": {"paradas_ate_200m": int((T.d <= 200).sum()), "paradas_ate_400m": PARADAS.get(nome, int((T.d <= 400).sum())),
+                       "paradas_na_propria_rua_400m": paradas_na_rua(frente[1][1] if frente and frente[0] <= 40 else ""),
+                       "fonte": "Google Maps (informado)" if nome in PARADAS else "OpenStreetMap",
                        "parada_mais_proxima_m": None if T.empty else round(T.d.min())},
         "polos": {"shopping": polo({"mall"}), "supermercado": polo({"supermarket", "wholesale"}),
                   "loja_de_departamento": polo({"department_store"}), "hospital": polo({"hospital"})},
@@ -108,7 +128,8 @@ def perfil(nome, lat0, lon0):
     }
     out["cobertura_osm"] = ("fraca: poucas lojas cadastradas no OpenStreetMap em volta; completar a contagem com o Google Maps "
                             "(tools/comercio_google.py) antes de usar a nota de comércio") if out["comercio"]["ate_400m"] < 10 else "ok"
-    out["nota_ponto"] = nota(out)
+    out["tipo_via"] = tipo_via(out)
+    out["nota_ponto_experimental"] = nota(out)
     return out
 
 def esc(v, pts):  # pts: [(limite, nota)] em ordem; v <= limite -> nota
@@ -120,39 +141,49 @@ GOOGLE = {}
 if "--google" in ARGS:  # JSON de tools/comercio_google.py: {"nome do ponto": {"ate_200m": n, "na_rua_300m": n}}
     GOOGLE = json.load(open(ARGS[ARGS.index("--google") + 1]))
 
+TIPO_NOTA = {10: "avenida", 7: "rua com linha de ônibus ou via coletora", 5: "rua local com comércio", 3: "rua local residencial"}
+def tipo_via(o):
+    """Tipo de via SUGERIDO. O OSM marca como 'residencial' muita rua de bairro com ônibus e comércio:
+    conferir sempre à mão (mapa, Street View, paradas) e corrigir com --via."""
+    if o["ponto"] in VIA_MANUAL:
+        n = VIA_MANUAL[o["ponto"]]; origem = "conferido à mão (--via)"
+    else:
+        f = o["via_em_frente"]; cls = f["classe_cod"] if f and f["dist_m"] <= 40 else 7
+        if cls in ARTERIAL: n = 10
+        elif cls == 4 or o["transporte"]["paradas_na_propria_rua_400m"] >= 1: n = 7
+        elif o["comercio_na_rua_do_ponto_300m"] >= 8: n = 5
+        else: n = 3
+        origem = "sugerido pelo OSM: conferir à mão"
+    return {"tipo": TIPO_NOTA.get(n, "informado"), "nota": n, "origem": origem}
+
 def nota(o):
-    """Nota do ponto, 0 a 10. Pesos: via e visibilidade 35, comércio em volta 30, polos 20, transporte 15.
-    Regras absolutas, para servir a um ponto sozinho; calibradas nas unidades Gless (ver SKILL)."""
+    """Nota EXPERIMENTAL do ponto, 0 a 10. Não validada (dez/2026): não usar em estudo.
+    Pesos: tipo de via 25, comércio em volta 35, polos 20, transporte 20. Sem bônus de esquina
+    (depende da posição da loja) nem de 'rua comercial' (contava o comércio duas vezes).
+    Visibilidade (recuo, fachada) e volume de carros ficam fora: não há dado público para ruas de bairro."""
     g = GOOGLE.get(o["ponto"])
     if g:  # usa a maior contagem entre OSM e Google
         o["comercio"]["ate_200m"] = max(o["comercio"]["ate_200m"], g.get("ate_200m", 0))
         o["comercio_na_rua_do_ponto_300m"] = max(o["comercio_na_rua_do_ponto_300m"], g.get("na_rua_300m", 0))
         o["comercio_fonte"] = "OSM + Google Maps"
+    via = o["tipo_via"]["nota"]
     f = o["via_em_frente"]; cls = f["classe_cod"] if f and f["dist_m"] <= 40 else 7
-    via = {1: 8, 2: 10, 3: 10, 4: 8, 5: 5, 6: 3, 7: 3}[cls]
-    a = o["avenida_principal_mais_proxima"]; dav = a["dist_m"] if a else None
-    if cls > 3 and dav is not None:
-        via = max(via, esc(dav, [(60, 8), (120, 6.5), (200, 5), (10**9, via)]))
-    if cls > 3 and o["comercio_na_rua_do_ponto_300m"] >= 8:  # rua comercial (o OSM costuma classificá-la como residencial)
-        via = max(via, 7 if o["comercio_na_rua_do_ponto_300m"] < 15 else 8)
-    if o["esquina"]:
-        via += 1.5 if o["esquina"]["maior_classe"] in ("avenida principal", "avenida secundária", "via coletora") else 0.75
-    via = min(10, via)
     c200, rua = o["comercio"]["ate_200m"], max(o["comercio_na_rua_do_ponto_300m"], o["comercio_na_avenida_mais_proxima_300m"] * (0.8 if cls > 3 else 1))
     com = 0.6 * min(10, 10 * math.log1p(c200) / math.log1p(40)) + 0.4 * min(10, 10 * math.log1p(rua) / math.log1p(20))
     sh = o["polos"]["shopping"]; su = o["polos"]["supermercado"]
     pol = max(esc(sh["dist_m"] if sh else None, [(500, 10), (1000, 8), (1500, 6), (2500, 4), (10**9, 2)]),
               esc(su["dist_m"] if su else None, [(200, 6), (500, 4), (10**9, 2)]))
     tr = {0: 2, 1: 5, 2: 7, 3: 7}.get(o["transporte"]["paradas_ate_400m"], 10)
-    total = 0.35 * via + 0.30 * com + 0.20 * pol + 0.15 * tr
-    return {"total": round(total, 1), "via_visibilidade": round(via, 1), "comercio_em_volta": round(com, 1),
-            "polos": round(pol, 1), "transporte": round(tr, 1)}
+    total = 0.25 * via + 0.35 * com + 0.20 * pol + 0.20 * tr
+    return {"total": round(total, 1), "tipo_via": via, "comercio_em_volta": round(com, 1),
+            "polos": round(pol, 1), "transporte": round(tr, 1),
+            "aviso": "experimental, não validada com resultados das unidades; não usar em estudo"}
 
 res = {"uf": UF, "fonte": "OpenStreetMap (ODbL)", "pontos": [perfil(*p) for p in pontos], "referencias": [perfil(*r) for r in refs]}
 if refs:
     b = res["referencias"][0]
     def ind(o): return {"comercio_200m": o["comercio"]["ate_200m"], "comercio_400m": o["comercio"]["ate_400m"],
-                        "paradas_400m": o["transporte"]["paradas_ate_400m"], "nota_ponto": o["nota_ponto"]["total"]}
+                        "paradas_400m": o["transporte"]["paradas_ate_400m"]}
     base = ind(b)
     for o in res["pontos"] + res["referencias"]:
         o["indice_vs_" + b["ponto"]] = {k: (round(v / base[k] * 100) if base[k] else None) for k, v in ind(o).items()}

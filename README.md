@@ -23,20 +23,25 @@ População, domicílios, faixa etária, público-alvo, casa x apartamento, rend
 **2. Qual é o melhor ponto dentro da região?** (onde a loja fica na malha da cidade)
 
 ```
-python tools/perfil_ponto.py SP --ponto "Rua X, 100" <lat> <lon> --ponto "Av. Y, 200" <lat> <lon> \
-                                --ref "Unidade de referência" <lat> <lon> [--google comercio.json]
+python tools/perfil_ponto.py SP --ponto "Rua X, 100" <lat> <lon> --ponto "Av. Y, 200" <lat> <lon>                                 --ref "Unidade de referência" <lat> <lon>                                 [--via "Rua X, 100=7"] [--paradas "Unidade de referência=8"] [--google comercio.json]
 ```
 
-Via em frente e sua classe, avenida principal mais próxima, esquina, comércio a 100/200/400 m, comércio na própria rua, paradas de ônibus, distância a shopping e supermercado, e a **nota do ponto** (0 a 10):
+Saída descritiva: via em frente e sua classe no OSM, avenida principal mais próxima, cruzamento a até 30 m do endereço, comércio a 100/200/400 m e na própria rua, paradas de ônibus a até 400 m e na própria rua, distância a shopping e supermercado.
+
+**Tipo de via** (sugerido, sempre conferido à mão e corrigido com `--via`): avenida = 10; rua com linha de ônibus ou via coletora = 7; rua local com comércio contínuo = 5; rua local residencial = 3. O OSM marca como "residencial" muita rua de bairro com ônibus e comércio; parada de ônibus colada na própria rua é a prova de que passa linha ali.
+
+**Esquina:** o script só informa o cruzamento mais próximo do endereço. Se a loja está na esquina depende da posição dela no imóvel (planta ou visita), por isso a esquina não entra em nota nenhuma.
+
+**Nota do ponto (experimental, 0 a 10).** Ainda não validada com resultados reais de unidades: em estudos, mostrar o ponto como tabela descritiva, sem nota.
 
 | Bloco | Peso | O que mede |
 |---|---|---|
-| Via e visibilidade | 35% | avenida principal ou secundária = 10; via coletora = 8; rua residencial = 3, subindo para 5 a 8 se ficar a até 200 m de avenida ou se a própria rua for comercial; esquina soma 0,75 a 1,5 |
-| Comércio em volta | 30% | lojas e serviços a até 200 m e ao longo da rua do ponto (escala log, 40 lojas a 200 m = 10) |
+| Tipo de via | 25% | a escala acima |
+| Comércio em volta | 35% | lojas e serviços a até 200 m e ao longo da rua do ponto (escala log, 40 lojas a 200 m = 10), contado uma vez só |
 | Polos | 20% | shopping a até 500 m = 10, 1 km = 8, 1,5 km = 6; supermercado a até 200 m = 6 |
-| Transporte | 15% | paradas de ônibus a até 400 m: nenhuma = 2, 1 = 5, 2 a 3 = 7, 4 ou mais = 10 |
+| Transporte | 20% | paradas de ônibus a até 400 m: nenhuma = 2, 1 = 5, 2 a 3 = 7, 4 ou mais = 10. Fora das capitais o OSM costuma não ter as paradas: contar no Google Maps e passar `--paradas` |
 
-Calibração (nov/2026, unidades Gless): Aquarius 8,4, Jacareí 7,2 (com Google Maps), Vila Mariana 6,1. Teste no Jardim Satélite (SJC): Av. Cidade Jardim 8,3, Rua Virgem 7,6, Rua Crater 4,4, igual à avaliação feita em campo pela rede.
+Mudanças de dez/2026: saiu o bônus de "rua comercial" (contava o comércio duas vezes), saiu o bônus de esquina (era medido pelo endereço, não pela loja), saíram visibilidade e volume de carros (não há dado público para ruas de bairro; ficam para a visita). Num teste com três unidades em operação, transporte e polos quase não diferenciaram os pontos, e a nota do ponto não acompanhou o resultado das lojas; a região explicou bem mais. Por isso a nota fica como experimental até haver mais unidades para calibrar.
 
 **Comércio pelo Google Maps.** O OpenStreetMap tem poucas lojas cadastradas em parte do Brasil (o script avisa em `cobertura_osm`). Nesses casos, rodar buscas no Google Maps em volta do ponto, salvar os lugares num JSON e usar:
 
@@ -46,4 +51,4 @@ python tools/comercio_google.py <lat> <lon> "<nome do ponto>" "<rua do ponto>" l
 
 Depois passar `--google comercio.json` ao `perfil_ponto.py`. Cada busca do Google devolve no máximo 10 lugares, então a contagem é um piso; a soma de avaliações a até 200 m é um indicador indireto de movimento.
 
-O que nenhuma base pública mede e precisa de olho humano: fachada, letreiro, aparência da rua, estacionamento, movimento real de pedestres. Ver Street View e, quando o ponto for decisivo, contar o fluxo no local.
+O que nenhuma base pública mede e precisa de olho humano: posição da loja no imóvel, fachada, letreiro, aparência da rua, estacionamento, volume de carros e pedestres.
